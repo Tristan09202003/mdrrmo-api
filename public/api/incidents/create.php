@@ -7,29 +7,33 @@ declare(strict_types=1);
  * POST /api/incidents/create.php
  *
  * Accepts JSON and multipart/form-data.
- * Stores emergency reports and uploaded images in PostgreSQL.
+ * Stores emergency reports and optional image files in PostgreSQL BYTEA.
  */
+
+// IMPORTANT: This file must start with <?php as its very first bytes.
+// Do not add a blank line, spaces, or a UTF-8 BOM before the opening tag.
 
 header('Content-Type: application/json; charset=utf-8');
 header('Access-Control-Allow-Origin: https://mdrrmo-constituents-tgwz.hatchable.site');
 header('Access-Control-Allow-Methods: POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, Authorization');
+header('Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With');
 header('Access-Control-Max-Age: 86400');
 header('Vary: Origin');
+
+ini_set('display_errors', '0');
+ini_set('log_errors', '1');
 
 function respond(int $status, array $data): never
 {
     http_response_code($status);
-
     echo json_encode(
         $data,
         JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE
     );
-
     exit;
 }
 
-// Handle browser CORS preflight.
+// Handle CORS preflight.
 if (($_SERVER['REQUEST_METHOD'] ?? '') === 'OPTIONS') {
     http_response_code(204);
     exit;
@@ -55,7 +59,7 @@ try {
         );
     }
 
-    // 2. READ JSON OR FORMDATA REQUEST
+    // 2. READ JSON OR FORM DATA
     $contentType = strtolower(
         trim(explode(';', $_SERVER['CONTENT_TYPE'] ?? '')[0])
     );
@@ -221,96 +225,111 @@ try {
         }
     }
 
-    // 9. VALIDATE AND READ IMAGE
+    // 9. VALIDATE AND READ THE OPTIONAL PHOTO
     $photoDataBase64 = null;
     $photoMimeType = null;
     $photoFilename = null;
 
-    if (
-        isset($_FILES['photo']) &&
-        $_FILES['photo']['error'] !== UPLOAD_ERR_NO_FILE
-    ) {
+    if (isset($_FILES['photo'])) {
         $photo = $_FILES['photo'];
+        $uploadError = (int) ($photo['error'] ?? UPLOAD_ERR_NO_FILE);
 
-        if ($photo['error'] !== UPLOAD_ERR_OK) {
-            respond(422, [
-                'success' => false,
-                'message' => 'The photo upload failed. Please try again.'
-            ]);
-        }
+        if ($uploadError !== UPLOAD_ERR_NO_FILE) {
+            if ($uploadError !== UPLOAD_ERR_OK) {
+                respond(422, [
+                    'success' => false,
+                    'message' => 'The photo upload failed. Please try again.'
+                ]);
+            }
 
-        if (
-            !is_uploaded_file($photo['tmp_name']) ||
-            !is_file($photo['tmp_name'])
-        ) {
-            respond(422, [
-                'success' => false,
-                'message' => 'The uploaded photo could not be verified.'
-            ]);
-        }
+            $temporaryPath = (string) ($photo['tmp_name'] ?? '');
 
-        $actualSize = filesize($photo['tmp_name']);
+            if (
+                $temporaryPath === '' ||
+                !is_uploaded_file($temporaryPath)
+            ) {
+                respond(422, [
+                    'success' => false,
+                    'message' => 'The uploaded photo could not be verified.'
+                ]);
+            }
 
-        if (
-            $actualSize === false ||
-            $actualSize <= 0 ||
-            $actualSize > 5 * 1024 * 1024
-        ) {
-            respond(422, [
-                'success' => false,
-                'message' => 'The photo must be greater than 0 bytes and must not exceed 5 MB.'
-            ]);
-        }
+            $actualSize = filesize($temporaryPath);
 
-        $finfo = new finfo(FILEINFO_MIME_TYPE);
-        $mime = $finfo->file($photo['tmp_name']);
+            if (
+                $actualSize === false ||
+                $actualSize <= 0 ||
+                $actualSize > 5 * 1024 * 1024
+            ) {
+                respond(422, [
+                    'success' => false,
+                    'message' => 'The photo must be greater than 0 bytes and must not exceed 5 MB.'
+                ]);
+            }
 
-        $allowedMimes = [
-            'image/jpeg',
-            'image/png',
-            'image/webp',
-            'image/gif'
-        ];
+            if (!class_exists('finfo')) {
+                throw new RuntimeException(
+                    'The PHP fileinfo extension is not available.'
+                );
+            }
 
-        if (!in_array($mime, $allowedMimes, true)) {
-            respond(422, [
-                'success' => false,
-                'message' => 'Upload a JPEG, PNG, WEBP, or GIF image.'
-            ]);
-        }
+            $finfo = new finfo(FILEINFO_MIME_TYPE);
+            $mime = $finfo->file($temporaryPath);
 
-        // Confirm that the file contains recognizable image data.
-        if (@getimagesize($photo['tmp_name']) === false) {
-            respond(422, [
-                'success' => false,
-                'message' => 'The uploaded file is not a valid image.'
-            ]);
-        }
+            $allowedMimes = [
+                'image/jpeg',
+                'image/png',
+                'image/webp',
+                'image/gif'
+            ];
 
-        $photoBinary = file_get_contents($photo['tmp_name']);
+            if (!in_array($mime, $allowedMimes, true)) {
+                respond(422, [
+                    'success' => false,
+                    'message' => 'Upload a JPEG, PNG, WEBP, or GIF image.'
+                ]);
+            }
 
-        if ($photoBinary === false) {
-            throw new RuntimeException(
-                'Unable to read the uploaded image.'
+            if (@getimagesize($temporaryPath) === false) {
+                respond(422, [
+                    'success' => false,
+                    'message' => 'The uploaded file is not a valid image.'
+                ]);
+            }
+
+            $photoBinary = file_get_contents($temporaryPath);
+
+            if ($photoBinary === false) {
+                throw new RuntimeException(
+                    'Unable to read the uploaded image.'
+                );
+            }
+
+            // Convert binary data to Base64 for safe PDO parameter handling.
+            $photoDataBase64 = base64_encode($photoBinary);
+            $photoMimeType = $mime;
+
+            // Store the original filename, not a local filesystem path.
+            $originalFilename = basename(
+                str_replace(
+                    '\\',
+                    '/',
+                    (string) ($photo['name'] ?? 'photo')
+                )
+            );
+
+            $photoFilename = preg_replace(
+                '/[\x00-\x1F\x7F]/',
+                '',
+                $originalFilename
+            );
+
+            $photoFilename = substr(
+                $photoFilename ?: 'photo',
+                0,
+                255
             );
         }
-
-        // Convert binary data to Base64 for safe PDO parameter handling.
-        $photoDataBase64 = base64_encode($photoBinary);
-        $photoMimeType = $mime;
-
-        // Store only the filename, not the user's local file path.
-        $photoFilename = basename(
-            str_replace('\\', '/', (string) ($photo['name'] ?? 'photo'))
-        );
-
-        $photoFilename = preg_replace(
-            '/[\x00-\x1F\x7F]/',
-            '',
-            $photoFilename
-        );
-
-        $photoFilename = substr($photoFilename ?: 'photo', 0, 255);
     }
 
     // 10. CONNECT TO POSTGRESQL
@@ -318,7 +337,7 @@ try {
 
     if (!$pdo instanceof PDO) {
         throw new RuntimeException(
-            'getDatabaseConnection() did not return a PDO instance.'
+            'Database connection helper did not return a PDO instance.'
         );
     }
 
@@ -327,12 +346,9 @@ try {
         PDO::ERRMODE_EXCEPTION
     );
 
-    // 11. INSERT INCIDENT AND IMAGE INTO POSTGRESQL
-    //
-    // decode(..., 'base64') converts the submitted Base64 string
-    // into PostgreSQL BYTEA binary data.
-    //
-    // When no image is uploaded, these fields remain NULL.
+    // 11. INSERT INCIDENT AND OPTIONAL IMAGE
+    // PostgreSQL decode() converts Base64 text into BYTEA.
+    // When no image is uploaded, photo_data remains NULL.
 
     $sql = "
         INSERT INTO public.emergency_incidents (
@@ -390,7 +406,7 @@ try {
         ':photo_filename' => $photoFilename
     ]);
 
-    // 12. GET INSERTED INCIDENT
+    // 12. CONFIRM THE INSERT
     $incident = $stmt->fetch(PDO::FETCH_ASSOC);
 
     if (!$incident) {
@@ -409,7 +425,7 @@ try {
     ]);
 
 } catch (Throwable $e) {
-    // Keep technical details in Render Runtime Logs.
+    // Technical details are recorded in Render Runtime Logs.
     error_log(
         'MDRRMO create incident API error: ' .
         get_class($e) . ': ' . $e->getMessage()
