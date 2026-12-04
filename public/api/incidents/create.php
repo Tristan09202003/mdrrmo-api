@@ -320,6 +320,8 @@ try {
     |
     */
 
+    $photoFilename = null;
+
     if (
         isset($_FILES['photo']) &&
         $_FILES['photo']['error'] !== UPLOAD_ERR_NO_FILE
@@ -370,6 +372,20 @@ try {
                 'message' => 'Upload a JPEG, PNG, WEBP, or GIF image.'
             ]);
         }
+
+        // Keep only the file NAME the user sent (the image itself is not
+        // stored). Strip any folder part and unsafe characters first.
+        $cleanName = basename(
+            str_replace('\\', '/', (string) ($_FILES['photo']['name'] ?? ''))
+        );
+
+        $cleanName = preg_replace('/[^A-Za-z0-9._ \-]/', '_', $cleanName);
+
+        if (!is_string($cleanName) || trim($cleanName) === '') {
+            $cleanName = 'photo';
+        }
+
+        $photoFilename = substr($cleanName, 0, 255);
     }
 
 
@@ -417,6 +433,7 @@ try {
             geom,
             description,
             persons_affected,
+            photo_filename,
             status,
             reported_at,
             updated_at
@@ -440,6 +457,7 @@ try {
 
             :description,
             :persons_affected,
+            :photo_filename,
             'reported',
             CURRENT_TIMESTAMP,
             CURRENT_TIMESTAMP
@@ -468,7 +486,9 @@ try {
 
         ':description' => $description,
 
-        ':persons_affected' => $personsAffected
+        ':persons_affected' => $personsAffected,
+
+        ':photo_filename' => $photoFilename
 
     ]);
 
