@@ -7,6 +7,12 @@ RUN apt-get update \
    && a2enmod rewrite \
    && rm -rf /var/lib/apt/lists/*
 
+# Allow phone photos: PHP's default upload limit is only 2 MB
+RUN printf '%s\n' \
+   'upload_max_filesize=6M' \
+   'post_max_size=8M' \
+   > /usr/local/etc/php/conf.d/uploads.ini
+
 # Apache document root
 ENV APACHE_DOCUMENT_ROOT=/var/www/html
 
