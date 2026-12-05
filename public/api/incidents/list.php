@@ -15,7 +15,8 @@ declare(strict_types=1);
 */
 
 header('Content-Type: application/json; charset=utf-8');
-header('Access-Control-Allow-Origin: *');
+header('Access-Control-Allow-Origin: https://mdrrmo-command-f6ij.hatchable.site');
+header('Vary: Origin');
 header('Access-Control-Allow-Methods: GET, OPTIONS');
 header('Access-Control-Allow-Headers: Content-Type, Authorization');
 header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
@@ -47,6 +48,37 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 }
 
 /**
+* Require the Command Center access key.
+* Set COMMAND_CENTER_KEY in Render > Environment (long random value).
+* If it is not set, the endpoint refuses all requests (fails closed).
+*/
+$expectedKey = (string) getenv('COMMAND_CENTER_KEY');
+$authHeader = $_SERVER['HTTP_AUTHORIZATION']
+    ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION']
+    ?? '';
+
+if ($authHeader === '' && function_exists('apache_request_headers')) {
+    $authHeader = array_change_key_case(apache_request_headers())['authorization'] ?? '';
+}
+
+$givenKey = preg_match('/^Bearer\s+(.+)$/i', (string) $authHeader, $m)
+    ? trim($m[1]) : '';
+
+if ($expectedKey === '') {
+    mdrrmoIncidentListResponse(503, [
+        'success' => false,
+        'message' => 'Command Center access is not configured.'
+    ]);
+}
+
+if ($givenKey === '' || !hash_equals($expectedKey, $givenKey)) {
+    mdrrmoIncidentListResponse(401, [
+        'success' => false,
+        'message' => 'Access key required or invalid.'
+    ]);
+}
+
+/**
 * Only GET requests are allowed.
 */
 if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
@@ -65,7 +97,7 @@ try {
     * Assumes the deployed structure places src/ at /var/www/src/.
     * Confirm this path against your Dockerfile.
     */
-   $databaseFile = dirname(_DIR_, 3)
+   $databaseFile = dirname(__DIR__, 3)
        . '/src/db_connection.php';
 
    if (
@@ -106,6 +138,7 @@ try {
            latitude,
            longitude,
            gps_accuracy,
+           photo_filename,
            status,
            reported_at
        FROM public.emergency_incidents
