@@ -12,6 +12,9 @@ declare(strict_types=1);
 * ?status=reported
 * ?type=Flood
 * ?limit=100
+*
+* Each incident includes has_photo (true/false). The image itself is
+* served separately by photo.php so this list stays small.
 */
 
 header('Content-Type: application/json; charset=utf-8');
@@ -128,6 +131,8 @@ try {
 
    /**
     * Build the incident query.
+    * photo_data is NOT selected (it can be large); only a true/false flag is.
+    * Requires the photo_data column (run 1_migration.sql first).
     */
    $sql = '
        SELECT
@@ -139,6 +144,7 @@ try {
            longitude,
            gps_accuracy,
            photo_filename,
+           (photo_data IS NOT NULL) AS has_photo,
            status,
            reported_at
        FROM public.emergency_incidents
@@ -228,6 +234,13 @@ try {
                    (float) $incident[$field];
            }
        }
+
+       // PostgreSQL booleans may arrive as true/false or 't'/'f'.
+       $incident['has_photo'] = in_array(
+           $incident['has_photo'] ?? false,
+           [true, 't', 'true', 1, '1'],
+           true
+       );
    }
 
    unset($incident);
