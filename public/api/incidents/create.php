@@ -8,6 +8,7 @@ declare(strict_types=1);
  * Accepts JSON and multipart/form-data.
  * Saves emergency reports into PostgreSQL.
  * Generates PostGIS geometry using WGS84 coordinates.
+ * Stores the optional incident photo in the database (photo_data / photo_mime).
  */
 
 header('Content-Type: application/json; charset=utf-8');
@@ -315,12 +316,14 @@ try {
     | 9. OPTIONAL PHOTO VALIDATION
     |--------------------------------------------------------------------------
     |
-    | This validates multipart uploads.
-    | It does not permanently store the photo.
+    | Validates the multipart upload. The photo bytes are stored in the
+    | database (photo_data) together with its MIME type (photo_mime).
     |
     */
 
     $photoFilename = null;
+    $photoTmpPath  = null;   // temp file to store (null = no photo)
+    $photoMime     = null;
 
     if (
         isset($_FILES['photo']) &&
@@ -331,7 +334,7 @@ try {
 
             respond(422, [
                 'success' => false,
-                'message' => 'The photo upload failed. Please try again.'
+                'message' => 'The photo upload failed. Please try again with a smaller photo.'
             ]);
         }
 
@@ -373,8 +376,8 @@ try {
             ]);
         }
 
-        // Keep only the file NAME the user sent (the image itself is not
-        // stored). Strip any folder part and unsafe characters first.
+        // Keep the file NAME the user sent. Strip any folder part and
+        // unsafe characters first.
         $cleanName = basename(
             str_replace('\\', '/', (string) ($_FILES['photo']['name'] ?? ''))
         );
@@ -386,6 +389,8 @@ try {
         }
 
         $photoFilename = substr($cleanName, 0, 255);
+        $photoTmpPath  = $_FILES['photo']['tmp_name'];
+        $photoMime     = $mime;
     }
 
 
@@ -416,9 +421,7 @@ try {
     |--------------------------------------------------------------------------
     |
     | Uses PostGIS to create the geometry point.
-    |
-    | IMPORTANT:
-    | This retains the database column names from your original code.
+    | Requires the photo_data / photo_mime columns (run 1_migration.sql first).
     |
     */
 
@@ -434,6 +437,8 @@ try {
             description,
             persons_affected,
             photo_filename,
+            photo_data,
+            photo_mime,
             status,
             reported_at,
             updated_at
@@ -458,6 +463,8 @@ try {
             :description,
             :persons_affected,
             :photo_filename,
+            :photo_data,
+            :photo_mime,
             'reported',
             CURRENT_TIMESTAMP,
             CURRENT_TIMESTAMP
@@ -470,27 +477,55 @@ try {
 
     $stmt = $pdo->prepare($sql);
 
-    $stmt->execute([
+    $photoStream = null;
 
-        ':emergency_type' => $emergencyType,
+    if ($photoTmpPath !== null) {
 
-        ':latitude' => $latitude,
+        $photoStream = fopen($photoTmpPath, 'rb');
 
-        ':longitude' => $longitude,
+        if ($photoStream === false) {
+            throw new RuntimeException('Could not read the uploaded photo.');
+        }
+    }
 
-        ':gps_accuracy' => $accuracy,
+    $stmt->bindValue(':emergency_type', $emergencyType);
+    $stmt->bindValue(':latitude', $latitude);
+    $stmt->bindValue(':longitude', $longitude);
 
-        ':geom_longitude' => $longitude,
+    $stmt->bindValue(
+        ':gps_accuracy',
+        $accuracy,
+        $accuracy === null ? PDO::PARAM_NULL : PDO::PARAM_STR
+    );
 
-        ':geom_latitude' => $latitude,
+    $stmt->bindValue(':geom_longitude', $longitude);
+    $stmt->bindValue(':geom_latitude', $latitude);
+    $stmt->bindValue(':description', $description);
+    $stmt->bindValue(':persons_affected', $personsAffected, PDO::PARAM_INT);
 
-        ':description' => $description,
+    $stmt->bindValue(
+        ':photo_filename',
+        $photoFilename,
+        $photoFilename === null ? PDO::PARAM_NULL : PDO::PARAM_STR
+    );
 
-        ':persons_affected' => $personsAffected,
+    $stmt->bindValue(
+        ':photo_data',
+        $photoStream,
+        $photoStream === null ? PDO::PARAM_NULL : PDO::PARAM_LOB
+    );
 
-        ':photo_filename' => $photoFilename
+    $stmt->bindValue(
+        ':photo_mime',
+        $photoMime,
+        $photoMime === null ? PDO::PARAM_NULL : PDO::PARAM_STR
+    );
 
-    ]);
+    $stmt->execute();
+
+    if (is_resource($photoStream)) {
+        fclose($photoStream);
+    }
 
 
     /*
